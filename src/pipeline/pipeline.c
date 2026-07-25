@@ -1563,6 +1563,7 @@ static int cbm_pipeline_run_staged(cbm_pipeline_t *p, bool *was_incremental) {
     struct timespec t0;
     cbm_clock_gettime(CLOCK_MONOTONIC, &t0);
     cbm_path_alias_collection_t *path_aliases = NULL;
+    cbm_module_resolution_config_t *module_resolution = NULL;
 
     /* C/C++ #define Macro nodes (#375) dominate extraction on macro-dense repos
      * (≈49% of nodes on the Linux kernel), so gate them to full mode — moderate
@@ -1628,6 +1629,7 @@ static int cbm_pipeline_run_staged(cbm_pipeline_t *p, bool *was_incremental) {
      * when no usable configs are found — non-TS projects pay nothing. */
     path_aliases =
         cbm_load_path_aliases_excluded(p->repo_path, p->excluded_dirs, p->excluded_count);
+    module_resolution = cbm_module_resolution_config_load(p->repo_path);
 
     /* Build shared context for pass functions */
     cbm_pipeline_ctx_t ctx = {
@@ -1639,6 +1641,7 @@ static int cbm_pipeline_run_staged(cbm_pipeline_t *p, bool *was_incremental) {
         .pipeline = p, /* so passes can record per-file skips (Track B) */
         .mode = (int)p->mode,
         .path_aliases = path_aliases,
+        .module_resolution = module_resolution,
         .excluded_dirs = p->excluded_dirs,
         .excluded_count = p->excluded_count,
     };
@@ -1666,6 +1669,7 @@ cleanup:
     cbm_registry_free(p->registry);
     p->registry = NULL;
     cbm_path_alias_collection_free(path_aliases);
+    cbm_module_resolution_config_free(module_resolution);
     /* Clear and free user extension config */
     cbm_set_user_lang_config(NULL);
     cbm_userconfig_free(p->userconfig);

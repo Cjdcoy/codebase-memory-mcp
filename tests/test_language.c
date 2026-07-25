@@ -966,6 +966,11 @@ TEST(lang_ext_squirrel) {
     PASS();
 }
 
+TEST(lang_ext_gsc) {
+    ASSERT_EQ(cbm_language_for_extension(".gsc"), CBM_LANG_GSC);
+    PASS();
+}
+
 TEST(lang_ext_func) {
     ASSERT_EQ(cbm_language_for_extension(".fc"), CBM_LANG_FUNC);
     PASS();
@@ -1278,6 +1283,7 @@ SUITE(language) {
     RUN_TEST(lang_ext_move);
     RUN_TEST(lang_ext_mojo);
     RUN_TEST(lang_ext_squirrel);
+    RUN_TEST(lang_ext_gsc);
     RUN_TEST(lang_ext_func);
     RUN_TEST(lang_ext_rst);
     RUN_TEST(lang_ext_beancount);

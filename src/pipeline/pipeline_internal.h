@@ -73,6 +73,25 @@ typedef struct {
     int cap;
 } cbm_pkg_entries_t;
 
+/* Project-configured runtime module overlay. Source roots are searched in
+ * order, so callers can model platform overrides before shared fallbacks.
+ * Aliases rewrite runtime prefixes (for example a legacy namespace) without
+ * baking repository-specific paths into the generic resolver. */
+typedef struct {
+    char *from;
+    char *to;
+} cbm_module_alias_t;
+
+typedef struct {
+    char **source_roots;
+    int source_root_count;
+    cbm_module_alias_t *aliases;
+    int alias_count;
+    char **extensions;
+    int extension_count;
+    bool case_insensitive;
+} cbm_module_resolution_config_t;
+
 void cbm_pkg_entries_init(cbm_pkg_entries_t *e);
 void cbm_pkg_entries_free(cbm_pkg_entries_t *e);
 
@@ -100,6 +119,10 @@ typedef struct {
      * configs are an easy follow-on). NULL when no usable configs were found.
      * Owned by pipeline.c / pipeline_incremental.c. */
     const cbm_path_alias_collection_t *path_aliases;
+
+    /* Optional project-local runtime module overlay loaded from
+     * .codebase-memory.json. Owned by pipeline.c / pipeline_incremental.c. */
+    const cbm_module_resolution_config_t *module_resolution;
 
     /* Directory subtrees excluded during discovery. Borrowed from pipeline.c. */
     char **excluded_dirs;
@@ -201,6 +224,22 @@ CBMHashTable *cbm_pkgmap_build_from_files(const cbm_file_info_t *files, int file
 
 /* Free pkgmap and all owned strings. */
 void cbm_pkgmap_free(CBMHashTable *pkgmap);
+
+/* Load/free project-local `module_resolution` from .codebase-memory.json. */
+cbm_module_resolution_config_t *cbm_module_resolution_config_load(const char *repo_path);
+void cbm_module_resolution_config_free(cbm_module_resolution_config_t *config);
+
+/* Resolve one configured runtime module path to its Module/File node. */
+const cbm_gbuf_node_t *cbm_pipeline_resolve_configured_module(
+    const cbm_pipeline_ctx_t *ctx, const char *source_rel, const char *source_file_qn,
+    const char *module_path, bool *handled);
+
+/* Deterministic GSC call resolution shared by sequential and parallel passes. */
+cbm_resolution_t cbm_pipeline_resolve_gsc_call(const cbm_pipeline_ctx_t *ctx,
+                                               const CBMCall *call, const char *source_rel,
+                                               const char *module_qn,
+                                               const char **import_map_vals,
+                                               int import_map_count);
 
 /* Check cancellation. Returns non-zero if cancelled. */
 static inline int cbm_pipeline_check_cancel(const cbm_pipeline_ctx_t *ctx) {

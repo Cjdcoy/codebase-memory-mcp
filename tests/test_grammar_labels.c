@@ -143,6 +143,7 @@ static const LabelGolden LABEL_GOLDENS[] = {
     {"scheme", "Function:2,Module:1"},
     {"slang", "Function:2,Module:1"},
     {"squirrel", "Function:2,Module:1"},
+    {"gsc", "Function:2,Module:1"},
     {"starlark", "Function:2,Module:1"},
     {"sway", "Function:2,Module:1"},
     {"teal", "Function:2,Module:1"},

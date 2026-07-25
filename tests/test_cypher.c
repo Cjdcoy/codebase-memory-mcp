@@ -3064,14 +3064,18 @@ TEST(cypher_exec_prop_string_with_escaped_quote) {
                     .name = "parse",
                     .qualified_name = "test.parse",
                     .file_path = "p.ts",
-                    .properties_json = "{\"signature\":\"(sep: \\\"a,b\\\") => void\"}"};
+                    .properties_json =
+                        "{\"signature\":\"(sep: \\\"a,b\\\") => void\","
+                        "\"module_path\":\"FixtureAlias\\\\helper\"}"};
     cbm_store_upsert_node(s, &n);
 
     cbm_cypher_result_t r = {0};
-    int rc = cbm_cypher_execute(s, "MATCH (f:Function) RETURN f.signature", "test", 0, &r);
+    int rc = cbm_cypher_execute(s, "MATCH (f:Function) RETURN f.signature, f.module_path", "test",
+                                0, &r);
     ASSERT_EQ(rc, 0);
     ASSERT_EQ(r.row_count, 1);
-    ASSERT_STR_EQ(r.rows[0][0], "(sep: \\\"a,b\\\") => void"); /* was: (sep: \ */
+    ASSERT_STR_EQ(r.rows[0][0], "(sep: \"a,b\") => void"); /* was: (sep: \ */
+    ASSERT_STR_EQ(r.rows[0][1], "FixtureAlias\\helper");
     cbm_cypher_result_free(&r);
     cbm_store_close(s);
     PASS();

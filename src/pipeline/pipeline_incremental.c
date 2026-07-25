@@ -865,6 +865,8 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
 
     cbm_path_alias_collection_t *path_aliases =
         cbm_load_path_aliases_excluded(cbm_pipeline_repo_path(p), excluded_dirs, excluded_count);
+    cbm_module_resolution_config_t *module_resolution =
+        cbm_module_resolution_config_load(cbm_pipeline_repo_path(p));
 
     cbm_pipeline_ctx_t ctx = {
         .project_name = project,
@@ -875,6 +877,7 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
         .pipeline = p, /* so passes can record per-file skips (Track B) */
         .mode = cbm_pipeline_get_mode(p),
         .path_aliases = path_aliases,
+        .module_resolution = module_resolution,
         .excluded_dirs = excluded_dirs,
         .excluded_count = excluded_count,
     };
@@ -976,6 +979,7 @@ int cbm_pipeline_run_incremental(cbm_pipeline_t *p, const char *db_path, cbm_fil
     free(changed_files);
     cbm_registry_free(registry);
     cbm_path_alias_collection_free(path_aliases);
+    cbm_module_resolution_config_free(module_resolution);
 
     /* Re-link inbound cross-file edges that the purge orphaned. Runs after
      * re-resolution AND post-passes so the freshly re-created target nodes

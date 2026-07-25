@@ -77,6 +77,78 @@ static CBMFileResult *extract_with_macros(const char *src, CBMLanguage lang, con
     return r;
 }
 
+TEST(gsc_functions_calls_and_imports) {
+    const char *src = "#include JumpMod\\_util;\n"
+                      "helper() {}\n"
+                      "init() {\n"
+                      "  helper();\n"
+                      "  self JumpMod\\_util::helper();\n"
+                      "  level notify(\"ready\");\n"
+                      "}\n";
+    CBMFileResult *r = extract(src, CBM_LANG_GSC, "test", "main.gsc");
+    ASSERT_NOT_NULL(r);
+    ASSERT(has_def(r, "Function", "helper"));
+    ASSERT(has_def(r, "Function", "init"));
+    ASSERT(has_call(r, "helper"));
+    ASSERT(has_call(r, "notify"));
+    ASSERT(has_import(r, "JumpMod\\_util"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(gsc_call_metadata_and_indirect) {
+    const char *src = "direct() {}\n"
+                      "main() {\n"
+                      "  direct();\n"
+                      "  self JumpMod\\_checkpoints::object_call();\n"
+                      "  thread JumpMod\\_checkpoints::threaded_call();\n"
+                      "  self thread JumpMod\\_checkpoints::object_threaded_call();\n"
+                      "  [[callback]]();\n"
+                      "}\n";
+    CBMFileResult *r = extract(src, CBM_LANG_GSC, "test", "main.gsc");
+    ASSERT_NOT_NULL(r);
+
+    const CBMCall *direct = NULL, *object = NULL, *threaded = NULL, *object_threaded = NULL;
+    const CBMCall *indirect = NULL;
+    for (int i = 0; i < r->calls.count; i++) {
+        const CBMCall *call = &r->calls.items[i];
+        if (strcmp(call->callee_name, "direct") == 0) direct = call;
+        if (strcmp(call->callee_name, "object_call") == 0) object = call;
+        if (strcmp(call->callee_name, "threaded_call") == 0) threaded = call;
+        if (strcmp(call->callee_name, "object_threaded_call") == 0) object_threaded = call;
+        if (strcmp(call->callee_name, "callback") == 0) indirect = call;
+    }
+
+    ASSERT_NOT_NULL(direct);
+    ASSERT_NULL(direct->receiver);
+    ASSERT_NULL(direct->module_path);
+    ASSERT_FALSE(direct->is_threaded);
+    ASSERT_FALSE(direct->is_indirect);
+
+    ASSERT_NOT_NULL(object);
+    ASSERT_STR_EQ(object->receiver, "self");
+    ASSERT_STR_EQ(object->module_path, "JumpMod\\_checkpoints");
+    ASSERT_TRUE(object->is_method);
+    ASSERT_FALSE(object->is_threaded);
+
+    ASSERT_NOT_NULL(threaded);
+    ASSERT_NULL(threaded->receiver);
+    ASSERT_STR_EQ(threaded->module_path, "JumpMod\\_checkpoints");
+    ASSERT_TRUE(threaded->is_threaded);
+
+    ASSERT_NOT_NULL(object_threaded);
+    ASSERT_STR_EQ(object_threaded->receiver, "self");
+    ASSERT_STR_EQ(object_threaded->module_path, "JumpMod\\_checkpoints");
+    ASSERT_TRUE(object_threaded->is_threaded);
+
+    ASSERT_NOT_NULL(indirect);
+    ASSERT_TRUE(indirect->is_indirect);
+    ASSERT_STR_EQ(indirect->indirect_expr, "callback");
+
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  * Group A: OOP Languages
  * ═══════════════════════════════════════════════════════════════════ */
@@ -4766,6 +4838,8 @@ SUITE(extraction) {
     RUN_TEST(cpp_class);
 
     /* Scripting */
+    RUN_TEST(gsc_functions_calls_and_imports);
+    RUN_TEST(gsc_call_metadata_and_indirect);
     RUN_TEST(python_function);
     RUN_TEST(python_class);
     RUN_TEST(js_function);

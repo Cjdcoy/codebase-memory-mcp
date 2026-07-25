@@ -998,6 +998,20 @@
     "module_root": "source_file"
   },
   {
+    "name": "gsc",
+    "enum": "GSC",
+    "display": "GSC",
+    "ts_func": "tree_sitter_gsc",
+    "repo": "https://github.com/Cjdcoy/tree-sitter-gsc",
+    "subdir": "",
+    "extensions": [
+      ".gsc"
+    ],
+    "filenames": [],
+    "has_scanner": false,
+    "module_root": "source_file"
+  },
+  {
     "name": "func",
     "enum": "FUNC",
     "display": "FunC",

@@ -144,6 +144,7 @@ typedef enum {
     CBM_LANG_CAIRO,
     CBM_LANG_MOVE,
     CBM_LANG_SQUIRREL,
+    CBM_LANG_GSC,
     CBM_LANG_FUNC,
     CBM_LANG_REGEX,
     CBM_LANG_JSDOC,
@@ -231,7 +232,10 @@ typedef struct {
 #define CBM_MAX_CALL_ARGS 8
 
 typedef struct {
-    const char *callee_name;            // raw callee text ("pkg.Func", "foo")
+    const char *callee_name;            // function leaf/raw callee text ("Func", "foo")
+    const char *receiver;               // explicit receiver/object text, or NULL
+    const char *module_path;            // raw qualified module path, or NULL
+    const char *indirect_expr;           // GSC [[expression]] target, or NULL
     const char *enclosing_func_qn;      // QN of enclosing function (or module QN)
     const char *first_string_arg;       // first string literal argument (URL, topic, key) or NULL
     const char *second_arg_name;        // second argument identifier (handler ref) or NULL
@@ -243,6 +247,8 @@ typedef struct {
     bool is_method;                     // method/member call with a non-self receiver. Perl:
                                         // arrow/method call ($obj->m). TS/JS/TSX: member call
                                         // x.foo() whose receiver is not this/super. Default false.
+    bool is_threaded;                   // GSC `thread` call modifier
+    bool is_indirect;                   // target is runtime expression; never resolve textually
 } CBMCall;
 
 typedef struct {

@@ -119,15 +119,16 @@ static int build_import_map(cbm_pipeline_ctx_t *ctx, const char *rel_path,
         const char **keys = calloc((size_t)result->imports.count, sizeof(const char *));
         const char **vals = calloc((size_t)result->imports.count, sizeof(const char *));
         int count = 0;
+        char *source_file_qn =
+            cbm_pipeline_fqn_compute(ctx->project_name, rel_path, "__file__");
 
         for (int i = 0; i < result->imports.count; i++) {
             const CBMImport *imp = &result->imports.items[i];
             if (!imp->local_name || !imp->local_name[0] || !imp->module_path) {
                 continue;
             }
-            char *target_qn = cbm_pipeline_fqn_module(ctx->project_name, imp->module_path);
-            const cbm_gbuf_node_t *target = cbm_gbuf_find_by_qn(ctx->gbuf, target_qn);
-            free(target_qn);
+            const cbm_gbuf_node_t *target = cbm_pipeline_resolve_import_node(
+                ctx, rel_path, source_file_qn, imp, NULL);
             if (!target) {
                 continue;
             }
@@ -135,6 +136,7 @@ static int build_import_map(cbm_pipeline_ctx_t *ctx, const char *rel_path,
             vals[count] = target->qualified_name; /* borrowed from gbuf */
             count++;
         }
+        free(source_file_qn);
 
         *out_keys = keys;
         *out_vals = vals;
@@ -316,6 +318,36 @@ static void calls_append_args(char *props, size_t cap, const CBMCall *call) {
     }
 }
 
+static void calls_append_gsc_metadata(char *props, size_t cap, const CBMCall *call) {
+    if (!call) {
+        return;
+    }
+    const char *keys[] = {"receiver", "module_path", "indirect_expr"};
+    const char *values[] = {call->receiver, call->module_path, call->indirect_expr};
+    for (int i = 0; i < 3; i++) {
+        if (!values[i] || !values[i][0]) {
+            continue;
+        }
+        size_t len = strlen(props);
+        if (len < SKIP_ONE || props[len - SKIP_ONE] != '}') {
+            return;
+        }
+        char escaped[CBM_SZ_256];
+        cbm_json_escape(escaped, sizeof(escaped), values[i]);
+        snprintf(props + len - SKIP_ONE, cap - (len - SKIP_ONE), ",\"%s\":\"%s\"}", keys[i],
+                 escaped);
+    }
+    if (call->is_threaded || call->is_indirect) {
+        size_t len = strlen(props);
+        if (len < SKIP_ONE || props[len - SKIP_ONE] != '}') {
+            return;
+        }
+        snprintf(props + len - SKIP_ONE, cap - (len - SKIP_ONE), "%s%s%s}",
+                 call->is_threaded ? ",\"threaded\":true" : "",
+                 call->is_indirect ? ",\"indirect\":true" : "", "");
+    }
+}
+
 static void calls_emit_edge(cbm_gbuf_t *gbuf, int64_t src, int64_t tgt, const char *type,
                             char *props, size_t cap, const CBMCall *call) {
     if (call && call->start_line > 0 && strcmp(type, "CALLS") == 0) {
@@ -326,6 +358,7 @@ static void calls_emit_edge(cbm_gbuf_t *gbuf, int64_t src, int64_t tgt, const ch
         }
     }
     if (call && strcmp(type, "CALLS") == 0) {
+        calls_append_gsc_metadata(props, cap, call);
         calls_append_args(props, cap, call);
     }
     cbm_gbuf_insert_edge(gbuf, src, tgt, type, props);
@@ -462,6 +495,21 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call,
     const cbm_gbuf_node_t *source_node = calls_find_source(ctx, rel, call->enclosing_func_qn);
     if (!source_node) {
         return 0;
+    }
+
+    if (lang == CBM_LANG_GSC) {
+        cbm_resolution_t gsc = cbm_pipeline_resolve_gsc_call(
+            ctx, call, rel, module_qn, imp_vals, imp_count);
+        if (!gsc.qualified_name || !gsc.qualified_name[0]) {
+            return 0;
+        }
+        const cbm_gbuf_node_t *target_node = cbm_gbuf_find_by_qn(ctx->gbuf, gsc.qualified_name);
+        if (!target_node || source_node->id == target_node->id) {
+            return 0;
+        }
+        emit_classified_edge(ctx, call, source_node, target_node, &gsc, module_qn, imp_keys,
+                             imp_vals, imp_count, false);
+        return SKIP_ONE;
     }
 
     /* LSP-resolved calls take precedence over registry-textual matching.

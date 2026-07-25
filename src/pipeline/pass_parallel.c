@@ -1432,6 +1432,7 @@ typedef struct {
     CBMFileResult **result_cache;
     const cbm_gbuf_t *main_gbuf;    /* READ-ONLY during Phase 4 */
     const cbm_registry_t *registry; /* READ-ONLY during Phase 4 */
+    const cbm_module_resolution_config_t *module_resolution;
     _Atomic int64_t *shared_ids;
     _Atomic int *cancelled;
     _Atomic int next_file_idx;
@@ -1579,6 +1580,37 @@ static size_t append_args_json(char *buf, size_t bufsize, size_t pos, const CBMC
     return pos;
 }
 
+static size_t append_gsc_metadata_json(char *buf, size_t bufsize, size_t pos,
+                                       const CBMCall *call) {
+    const char *keys[] = {"receiver", "module_path", "indirect_expr"};
+    const char *values[] = {call->receiver, call->module_path, call->indirect_expr};
+    for (int i = 0; i < 3; i++) {
+        if (!values[i] || !values[i][0] || pos >= bufsize - CBM_SZ_32) {
+            continue;
+        }
+        char escaped[CBM_SZ_256];
+        cbm_json_escape(escaped, sizeof(escaped), values[i]);
+        int n = snprintf(buf + pos, bufsize - pos, ",\"%s\":\"%s\"", keys[i], escaped);
+        if (n <= 0 || (size_t)n >= bufsize - pos) {
+            return pos;
+        }
+        pos += (size_t)n;
+    }
+    if (call->is_threaded && pos < bufsize - CBM_SZ_32) {
+        int n = snprintf(buf + pos, bufsize - pos, ",\"threaded\":true");
+        if (n > 0 && (size_t)n < bufsize - pos) {
+            pos += (size_t)n;
+        }
+    }
+    if (call->is_indirect && pos < bufsize - CBM_SZ_32) {
+        int n = snprintf(buf + pos, bufsize - pos, ",\"indirect\":true");
+        if (n > 0 && (size_t)n < bufsize - pos) {
+            pos += (size_t)n;
+        }
+    }
+    return pos;
+}
+
 /* Scan call args for a URL-like route path and handler reference. */
 static bool is_path_keyword(const char *keyword) {
     static const char *path_keywords[] = {"prefix",     "path",     "route", "pattern",
@@ -1634,7 +1666,8 @@ static const char *find_route_path_in_args(const CBMCall *call, const char **out
 static void finalize_and_emit(cbm_gbuf_t *gbuf, int64_t src_id, int64_t tgt_id,
                               const char *edge_type, char *props, int n, const CBMCall *call) {
     if (n > 0 && (size_t)n < CBM_SZ_2K - PP_ESC_SPACE) {
-        size_t pos = append_args_json(props, CBM_SZ_2K, (size_t)n, call);
+        size_t pos = append_gsc_metadata_json(props, CBM_SZ_2K, (size_t)n, call);
+        pos = append_args_json(props, CBM_SZ_2K, pos, call);
         if (call->start_line > 0 && strcmp(edge_type, "CALLS") == 0 &&
             pos < CBM_SZ_2K - PP_LINE_MARGIN) {
             int ln = snprintf(props + pos, CBM_SZ_2K - pos, ",\"line\":%d", call->start_line);
@@ -2238,6 +2271,28 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
         atomic_fetch_add_explicit(&rc->time_ns_rc_source, extract_now_ns() - _rc_t0,
                                   memory_order_relaxed);
         if (!source_node) {
+            continue;
+        }
+
+        if (lang == CBM_LANG_GSC) {
+            cbm_pipeline_ctx_t gsc_ctx = {
+                .project_name = rc->project_name,
+                .gbuf = (cbm_gbuf_t *)rc->main_gbuf,
+                .registry = (cbm_registry_t *)rc->registry,
+                .module_resolution = rc->module_resolution,
+            };
+            cbm_resolution_t gsc = cbm_pipeline_resolve_gsc_call(
+                &gsc_ctx, call, rel, module_qn, imp_vals, imp_count);
+            if (!gsc.qualified_name || !gsc.qualified_name[0]) {
+                continue;
+            }
+            const cbm_gbuf_node_t *gsc_target =
+                cbm_gbuf_find_by_qn(rc->main_gbuf, gsc.qualified_name);
+            if (!gsc_target || source_node->id == gsc_target->id) {
+                continue;
+            }
+            emit_normal_calls_edge(ws->local_edge_buf, source_node, gsc_target, call, &gsc);
+            ws->calls_resolved++;
             continue;
         }
 
@@ -2959,6 +3014,7 @@ int cbm_parallel_resolve(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, 
         .result_cache = result_cache,
         .main_gbuf = ctx->gbuf,
         .registry = ctx->registry,
+        .module_resolution = ctx->module_resolution,
         .shared_ids = shared_ids,
         .cancelled = ctx->cancelled,
         .all_defs = all_defs,

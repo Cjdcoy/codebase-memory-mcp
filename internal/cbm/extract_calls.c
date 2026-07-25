@@ -1343,6 +1343,25 @@ static const char *php_group_prefix_for_call(CBMArena *a, TSNode node, const cha
 }
 
 static char *extract_callee_name(CBMArena *a, TSNode node, const char *source, CBMLanguage lang) {
+    /* GSC calls keep the function leaf separate from module/receiver metadata.
+     * Runtime-indirect [[expression]] calls use the expression text as their
+     * extraction identity; is_indirect prevents textual edge resolution. */
+    if (lang == CBM_LANG_GSC && strcmp(ts_node_type(node), "call_expression") == 0) {
+        TSNode fn = ts_node_child_by_field_name(node, TS_FIELD("function"));
+        if (!ts_node_is_null(fn) && strcmp(ts_node_type(fn), "qualified_identifier") == 0) {
+            TSNode name = ts_node_child_by_field_name(fn, TS_FIELD("name"));
+            if (!ts_node_is_null(name)) {
+                return cbm_node_text(a, name, source);
+            }
+        }
+        if (!ts_node_is_null(fn) && strcmp(ts_node_type(fn), "function_pointer") == 0) {
+            TSNode value = ts_node_child_by_field_name(fn, TS_FIELD("value"));
+            if (!ts_node_is_null(value)) {
+                return cbm_node_text(a, value, source);
+            }
+        }
+    }
+
     // Lean 4: skip type-position applies
     if (lang == CBM_LANG_LEAN && strcmp(ts_node_type(node), "apply") == 0) {
         if (lean_is_in_type_position(node)) {
@@ -2202,6 +2221,33 @@ void handle_calls(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec, Walk
             call.loop_depth = state->loop_depth;     // enclosing loop nesting at this call
             call.branch_depth = state->branch_depth; // enclosing branch nesting at this call
             call.start_line = (int)ts_node_start_point(node).row + TS_LINE_OFFSET;
+            if (ctx->language == CBM_LANG_GSC &&
+                strcmp(ts_node_type(node), "call_expression") == 0) {
+                TSNode object = ts_node_child_by_field_name(node, TS_FIELD("object"));
+                if (!ts_node_is_null(object)) {
+                    call.receiver = cbm_node_text(ctx->arena, object, ctx->source);
+                    call.is_method = call.receiver && call.receiver[0];
+                }
+                TSNode thread = ts_node_child_by_field_name(node, TS_FIELD("thread"));
+                call.is_threaded = !ts_node_is_null(thread);
+
+                TSNode fn = ts_node_child_by_field_name(node, TS_FIELD("function"));
+                if (!ts_node_is_null(fn)) {
+                    const char *fk = ts_node_type(fn);
+                    if (strcmp(fk, "qualified_identifier") == 0) {
+                        TSNode path = ts_node_child_by_field_name(fn, TS_FIELD("path"));
+                        if (!ts_node_is_null(path)) {
+                            call.module_path = cbm_node_text(ctx->arena, path, ctx->source);
+                        }
+                    } else if (strcmp(fk, "function_pointer") == 0) {
+                        TSNode value = ts_node_child_by_field_name(fn, TS_FIELD("value"));
+                        call.is_indirect = true;
+                        call.indirect_expr = !ts_node_is_null(value)
+                                                 ? cbm_node_text(ctx->arena, value, ctx->source)
+                                                 : callee;
+                    }
+                }
+            }
             // Perl-only: flag arrow/method calls ($obj->m / Class->m). The
             // generic short-name resolver cannot place a method without a known
             // receiver type, so the call-resolution pass suppresses those edges.

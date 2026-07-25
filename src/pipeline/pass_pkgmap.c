@@ -26,6 +26,7 @@
 #include <yyjson/yyjson.h>
 
 #include <stdbool.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +87,198 @@ static const char *pkgmap_itoa(int val) {
     static _Thread_local char buf[PKGMAP_ITOA_BUF];
     snprintf(buf, sizeof(buf), "%d", val);
     return buf;
+}
+
+/* ── Project module-resolution config ─────────────────────────── */
+
+/* Normalize a repository/runtime path to slash-separated components. Parent
+ * traversal is rejected: configured roots and import paths must stay within
+ * the indexed repository. */
+static bool normalize_module_path(const char *input, char *out, size_t out_size) {
+    if (!input || !out || out_size == 0) {
+        return false;
+    }
+    size_t used = 0;
+    const char *p = input;
+    while (*p == '/' || *p == '\\') {
+        p++;
+    }
+    while (*p) {
+        while (*p == '/' || *p == '\\') {
+            p++;
+        }
+        const char *start = p;
+        while (*p && *p != '/' && *p != '\\') {
+            p++;
+        }
+        size_t len = (size_t)(p - start);
+        if (len == 0 || (len == 1 && start[0] == '.')) {
+            continue;
+        }
+        if (len == 2 && start[0] == '.' && start[1] == '.') {
+            return false;
+        }
+        size_t need = used + (used ? 1 : 0) + len + 1;
+        if (need > out_size) {
+            return false;
+        }
+        if (used) {
+            out[used++] = '/';
+        }
+        memcpy(out + used, start, len);
+        used += len;
+    }
+    out[used] = '\0';
+    return true;
+}
+
+static char *module_config_path_dup(const char *value) {
+    char normalized[PKGMAP_PATH_BUF];
+    if (!normalize_module_path(value, normalized, sizeof(normalized))) {
+        return NULL;
+    }
+    return strdup(normalized);
+}
+
+static int module_config_append(char ***items, int *count, char *value) {
+    char **grown = realloc(*items, (size_t)(*count + 1) * sizeof(char *));
+    if (!grown) {
+        return CBM_NOT_FOUND;
+    }
+    grown[*count] = value;
+    *items = grown;
+    (*count)++;
+    return 0;
+}
+
+void cbm_module_resolution_config_free(cbm_module_resolution_config_t *config) {
+    if (!config) {
+        return;
+    }
+    for (int i = 0; i < config->source_root_count; i++) {
+        free(config->source_roots[i]);
+    }
+    free(config->source_roots);
+    for (int i = 0; i < config->alias_count; i++) {
+        free(config->aliases[i].from);
+        free(config->aliases[i].to);
+    }
+    free(config->aliases);
+    for (int i = 0; i < config->extension_count; i++) {
+        free(config->extensions[i]);
+    }
+    free(config->extensions);
+    free(config);
+}
+
+cbm_module_resolution_config_t *cbm_module_resolution_config_load(const char *repo_path) {
+    if (!repo_path || !repo_path[0]) {
+        return NULL;
+    }
+    char path[PKGMAP_PATH_BUF];
+    int pn = snprintf(path, sizeof(path), "%s/.codebase-memory.json", repo_path);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) {
+        return NULL;
+    }
+    int source_len = 0;
+    char *source = pkgmap_read_file(path, &source_len);
+    if (!source) {
+        return NULL;
+    }
+    yyjson_doc *doc = yyjson_read(source, (size_t)source_len, 0);
+    free(source);
+    if (!doc) {
+        return NULL; /* userconfig loader owns corrupt-JSON diagnostics */
+    }
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *section = yyjson_is_obj(root) ? yyjson_obj_get(root, "module_resolution") : NULL;
+    if (!yyjson_is_obj(section)) {
+        yyjson_doc_free(doc);
+        return NULL;
+    }
+
+    cbm_module_resolution_config_t *config = calloc(1, sizeof(*config));
+    if (!config) {
+        yyjson_doc_free(doc);
+        return NULL;
+    }
+
+    yyjson_val *roots = yyjson_obj_get(section, "source_roots");
+    if (yyjson_is_arr(roots)) {
+        size_t idx, max;
+        yyjson_val *value;
+        yyjson_arr_foreach(roots, idx, max, value) {
+            const char *raw = yyjson_get_str(value);
+            char *normalized = raw ? module_config_path_dup(raw) : NULL;
+            if (!normalized ||
+                module_config_append(&config->source_roots, &config->source_root_count,
+                                     normalized) != 0) {
+                free(normalized);
+                cbm_module_resolution_config_free(config);
+                yyjson_doc_free(doc);
+                return NULL;
+            }
+        }
+    }
+
+    yyjson_val *aliases = yyjson_obj_get(section, "aliases");
+    if (yyjson_is_obj(aliases)) {
+        yyjson_obj_iter iter;
+        yyjson_obj_iter_init(aliases, &iter);
+        yyjson_val *key;
+        while ((key = yyjson_obj_iter_next(&iter)) != NULL) {
+            const char *from_raw = yyjson_get_str(key);
+            const char *to_raw = yyjson_get_str(yyjson_obj_iter_get_val(key));
+            char *from = from_raw ? module_config_path_dup(from_raw) : NULL;
+            char *to = to_raw ? module_config_path_dup(to_raw) : NULL;
+            if (!from || !from[0] || !to) {
+                free(from);
+                free(to);
+                continue;
+            }
+            cbm_module_alias_t *grown =
+                realloc(config->aliases, (size_t)(config->alias_count + 1) * sizeof(*grown));
+            if (!grown) {
+                free(from);
+                free(to);
+                cbm_module_resolution_config_free(config);
+                yyjson_doc_free(doc);
+                return NULL;
+            }
+            config->aliases = grown;
+            config->aliases[config->alias_count++] = (cbm_module_alias_t){.from = from, .to = to};
+        }
+    }
+
+    yyjson_val *extensions = yyjson_obj_get(section, "extensions");
+    if (yyjson_is_arr(extensions)) {
+        size_t idx, max;
+        yyjson_val *value;
+        yyjson_arr_foreach(extensions, idx, max, value) {
+            const char *raw = yyjson_get_str(value);
+            if (!raw || raw[0] != '.' || strchr(raw, '/') || strchr(raw, '\\')) {
+                continue;
+            }
+            char *copy = strdup(raw);
+            if (!copy || module_config_append(&config->extensions, &config->extension_count, copy) !=
+                             0) {
+                free(copy);
+                cbm_module_resolution_config_free(config);
+                yyjson_doc_free(doc);
+                return NULL;
+            }
+        }
+    }
+
+    yyjson_val *case_insensitive = yyjson_obj_get(section, "case_insensitive");
+    config->case_insensitive = yyjson_is_bool(case_insensitive) && yyjson_get_bool(case_insensitive);
+    yyjson_doc_free(doc);
+
+    if (config->source_root_count == 0) {
+        cbm_module_resolution_config_free(config);
+        return NULL;
+    }
+    return config;
 }
 
 /* Check if src at position p starts with literal str of known length. */
@@ -1492,6 +1685,221 @@ static const cbm_gbuf_node_t *resolve_sibling_file(const cbm_pipeline_ctx_t *ctx
     return found;
 }
 
+static bool module_path_char_equal(char a, char b, bool case_insensitive) {
+    if (!case_insensitive) {
+        return a == b;
+    }
+    return tolower((unsigned char)a) == tolower((unsigned char)b);
+}
+
+static bool module_path_equal(const char *a, const char *b, bool case_insensitive) {
+    if (!a || !b) {
+        return false;
+    }
+    while (*a && *b) {
+        if (!module_path_char_equal(*a, *b, case_insensitive)) {
+            return false;
+        }
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static bool module_path_prefix(const char *path, const char *prefix, bool case_insensitive) {
+    if (!path || !prefix) {
+        return false;
+    }
+    size_t prefix_len = strlen(prefix);
+    if (prefix_len == 0) {
+        return true;
+    }
+    for (size_t i = 0; i < prefix_len; i++) {
+        if (!path[i] || !module_path_char_equal(path[i], prefix[i], case_insensitive)) {
+            return false;
+        }
+    }
+    return path[prefix_len] == '\0' || path[prefix_len] == '/';
+}
+
+static bool configured_source_root(const cbm_module_resolution_config_t *config,
+                                   const char *source_rel) {
+    char normalized[PKGMAP_PATH_BUF];
+    if (!normalize_module_path(source_rel, normalized, sizeof(normalized))) {
+        return false;
+    }
+    for (int i = 0; i < config->source_root_count; i++) {
+        if (module_path_prefix(normalized, config->source_roots[i], config->case_insensitive)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool rewrite_configured_alias(const cbm_module_resolution_config_t *config,
+                                     const char *module_path, char *out, size_t out_size) {
+    const cbm_module_alias_t *best = NULL;
+    size_t best_len = 0;
+    for (int i = 0; i < config->alias_count; i++) {
+        size_t len = strlen(config->aliases[i].from);
+        if (len > best_len &&
+            module_path_prefix(module_path, config->aliases[i].from, config->case_insensitive)) {
+            best = &config->aliases[i];
+            best_len = len;
+        }
+    }
+    if (!best) {
+        int n = snprintf(out, out_size, "%s", module_path);
+        return n >= 0 && (size_t)n < out_size;
+    }
+    const char *suffix = module_path + best_len;
+    while (*suffix == '/') {
+        suffix++;
+    }
+    int n = suffix[0] && best->to[0]
+                ? snprintf(out, out_size, "%s/%s", best->to, suffix)
+                : snprintf(out, out_size, "%s", suffix[0] ? suffix : best->to);
+    return n >= 0 && (size_t)n < out_size;
+}
+
+typedef struct {
+    const char *candidate;
+    const char *source_file_qn;
+    bool case_insensitive;
+    const cbm_gbuf_node_t *module;
+    const cbm_gbuf_node_t *file;
+} configured_target_search_t;
+
+static void configured_target_visitor(const cbm_gbuf_node_t *node, void *userdata) {
+    configured_target_search_t *search = (configured_target_search_t *)userdata;
+    if (!node || !node->file_path || !node->label ||
+        !module_path_equal(node->file_path, search->candidate, search->case_insensitive) ||
+        (search->source_file_qn && node->qualified_name &&
+         strcmp(node->qualified_name, search->source_file_qn) == 0)) {
+        return;
+    }
+    if (strcmp(node->label, "Module") == 0 && !search->module) {
+        search->module = node;
+    } else if (strcmp(node->label, "File") == 0 && !search->file) {
+        search->file = node;
+    }
+}
+
+static const cbm_gbuf_node_t *find_configured_target(const cbm_pipeline_ctx_t *ctx,
+                                                     const char *candidate,
+                                                     const char *source_file_qn,
+                                                     bool case_insensitive) {
+    configured_target_search_t search = {
+        .candidate = candidate,
+        .source_file_qn = source_file_qn,
+        .case_insensitive = case_insensitive,
+    };
+    cbm_gbuf_foreach_node(ctx->gbuf, configured_target_visitor, &search);
+    return search.module ? search.module : search.file;
+}
+
+static bool configured_has_extension(const cbm_module_resolution_config_t *config,
+                                     const char *module_path) {
+    size_t path_len = strlen(module_path);
+    for (int i = 0; i < config->extension_count; i++) {
+        size_t ext_len = strlen(config->extensions[i]);
+        if (path_len >= ext_len &&
+            module_path_equal(module_path + path_len - ext_len, config->extensions[i],
+                              config->case_insensitive)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Resolve a runtime module path through explicitly configured overlay roots.
+ * `handled` distinguishes a missing external target from a project without
+ * overlay configuration; handled misses must not reach leaf-name fallback. */
+const cbm_gbuf_node_t *cbm_pipeline_resolve_configured_module(
+    const cbm_pipeline_ctx_t *ctx, const char *source_rel, const char *source_file_qn,
+    const char *module_path, bool *handled) {
+    *handled = false;
+    const cbm_module_resolution_config_t *config = ctx->module_resolution;
+    if (!config || !configured_source_root(config, source_rel)) {
+        return NULL;
+    }
+    *handled = true;
+
+    char normalized[PKGMAP_PATH_BUF];
+    char runtime_path[PKGMAP_PATH_BUF];
+    if (!normalize_module_path(module_path, normalized, sizeof(normalized)) || !normalized[0] ||
+        !rewrite_configured_alias(config, normalized, runtime_path, sizeof(runtime_path))) {
+        return NULL;
+    }
+
+    bool already_has_extension = configured_has_extension(config, runtime_path);
+    for (int root_index = 0; root_index < config->source_root_count; root_index++) {
+        const char *root = config->source_roots[root_index];
+        char base[PKGMAP_PATH_BUF];
+        int bn = root[0] ? snprintf(base, sizeof(base), "%s/%s", root, runtime_path)
+                         : snprintf(base, sizeof(base), "%s", runtime_path);
+        if (bn < 0 || (size_t)bn >= sizeof(base)) {
+            continue;
+        }
+
+        const cbm_gbuf_node_t *target =
+            find_configured_target(ctx, base, source_file_qn, config->case_insensitive);
+        if (target || already_has_extension) {
+            if (target) {
+                return target;
+            }
+            continue;
+        }
+        for (int ext_index = 0; ext_index < config->extension_count; ext_index++) {
+            char candidate[PKGMAP_PATH_BUF];
+            int cn = snprintf(candidate, sizeof(candidate), "%s%s", base,
+                              config->extensions[ext_index]);
+            if (cn < 0 || (size_t)cn >= sizeof(candidate)) {
+                continue;
+            }
+            target = find_configured_target(ctx, candidate, source_file_qn,
+                                            config->case_insensitive);
+            if (target) {
+                return target;
+            }
+        }
+    }
+    return NULL;
+}
+
+cbm_resolution_t cbm_pipeline_resolve_gsc_call(const cbm_pipeline_ctx_t *ctx,
+                                               const CBMCall *call, const char *source_rel,
+                                               const char *module_qn,
+                                               const char **import_map_vals,
+                                               int import_map_count) {
+    if (!ctx || !ctx->registry || !call || !call->callee_name || call->is_indirect) {
+        return (cbm_resolution_t){0};
+    }
+
+    const char *qualified_module_qn = NULL;
+    char *owned_module_qn = NULL;
+    if (call->module_path && call->module_path[0]) {
+        bool handled = false;
+        const cbm_gbuf_node_t *module = cbm_pipeline_resolve_configured_module(
+            ctx, source_rel, NULL, call->module_path, &handled);
+        if (!module) {
+            return (cbm_resolution_t){0};
+        }
+        if (module->label && strcmp(module->label, "Module") == 0) {
+            qualified_module_qn = module->qualified_name;
+        } else if (module->file_path) {
+            owned_module_qn = cbm_pipeline_fqn_module(ctx->project_name, module->file_path);
+            qualified_module_qn = owned_module_qn;
+        }
+    }
+
+    cbm_resolution_t result = cbm_registry_resolve_gsc(
+        ctx->registry, call->callee_name, module_qn, qualified_module_qn, import_map_vals,
+        import_map_count);
+    free(owned_module_qn);
+    return result;
+}
+
 const cbm_gbuf_node_t *cbm_pipeline_resolve_import_node(const cbm_pipeline_ctx_t *ctx,
                                                         const char *source_rel,
                                                         const char *source_file_qn,
@@ -1507,6 +1915,16 @@ const cbm_gbuf_node_t *cbm_pipeline_resolve_import_node(const cbm_pipeline_ctx_t
         resolve_header_include(ctx, source_rel, source_file_qn, imp->module_path);
     if (header_target) {
         return header_target;
+    }
+
+    /* Project-configured runtime overlays take precedence over repository-QN
+     * heuristics. A configured miss is an external import, not permission to
+     * connect an arbitrary same-leaf definition. */
+    bool configured = false;
+    const cbm_gbuf_node_t *configured_target = cbm_pipeline_resolve_configured_module(
+        ctx, source_rel, source_file_qn, imp->module_path, &configured);
+    if (configured) {
+        return configured_target;
     }
 
     /* Strategy 1: module-path resolution → existing node (Python/TS/Go).

@@ -2292,15 +2292,54 @@ static const char *json_extract_prop(const char *json, const char *key, char *bu
         p++;
     }
     if (*p == '"') {
-        /* String value — honor backslash escapes: without this, an embedded \"
-         * cuts the value short at the first escaped quote. */
+        /* String value — decode JSON escapes into the value exposed to Cypher.
+         * Keeping escape pairs intact makes a stored backslash surface as two
+         * backslashes, then response serializers escape both again. */
         p++;
         size_t i = 0;
         while (*p && *p != '"' && i < buf_sz - SKIP_ONE) {
-            if (*p == '\\' && p[SKIP_ONE] && i + SKIP_ONE < buf_sz - SKIP_ONE) {
-                buf[i++] = *p++; /* keep the escape pair intact */
+            if (*p != '\\') {
+                buf[i++] = *p++;
+                continue;
             }
-            buf[i++] = *p++;
+            p++;
+            if (!*p) {
+                break;
+            }
+            switch (*p++) {
+            case '"':
+                buf[i++] = '"';
+                break;
+            case '\\':
+                buf[i++] = '\\';
+                break;
+            case '/':
+                buf[i++] = '/';
+                break;
+            case 'b':
+                buf[i++] = '\b';
+                break;
+            case 'f':
+                buf[i++] = '\f';
+                break;
+            case 'n':
+                buf[i++] = '\n';
+                break;
+            case 'r':
+                buf[i++] = '\r';
+                break;
+            case 't':
+                buf[i++] = '\t';
+                break;
+            default:
+                /* Preserve unknown and Unicode escapes. Full Unicode decoding
+                 * belongs in a shared JSON utility; do not silently drop data. */
+                if (i + SKIP_ONE < buf_sz - SKIP_ONE) {
+                    buf[i++] = '\\';
+                    buf[i++] = p[-SKIP_ONE];
+                }
+                break;
+            }
         }
         buf[i] = '\0';
     } else if (*p == '[' || *p == '{') {

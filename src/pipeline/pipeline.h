@@ -207,6 +207,14 @@ cbm_resolution_t cbm_registry_resolve(const cbm_registry_t *r, const char *calle
                                       const char *module_qn, const char **import_map_keys,
                                       const char **import_map_vals, int import_map_count);
 
+/* Resolve GSC calls without heuristic duplicate-name selection. Qualified
+ * calls search only qualified_module_qn. Unqualified calls search current
+ * module, included modules, then a unique project-wide name. */
+cbm_resolution_t cbm_registry_resolve_gsc(const cbm_registry_t *r, const char *callee_name,
+                                          const char *module_qn,
+                                          const char *qualified_module_qn,
+                                          const char **import_map_vals, int import_map_count);
+
 /* Per-file memoization cache for is_import_reachable. Thread-local —
  * each resolve worker owns its own cache. Call _begin at the start
  * of resolve_file_calls (or any per-file resolve loop) and _end at

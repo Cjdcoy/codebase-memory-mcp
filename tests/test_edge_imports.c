@@ -210,6 +210,26 @@ static int64_t ei_node_id_for_file_label(cbm_store_t *store, const char *project
     return id;
 }
 
+static int64_t ei_node_id_for_file_name_label(cbm_store_t *store, const char *project,
+                                              const char *file_path, const char *name,
+                                              const char *label) {
+    cbm_node_t *nodes = NULL;
+    int count = 0;
+    if (cbm_store_find_nodes_by_file(store, project, file_path, &nodes, &count) != CBM_STORE_OK) {
+        return 0;
+    }
+    int64_t id = 0;
+    for (int i = 0; i < count; i++) {
+        if (nodes[i].label && nodes[i].name && strcmp(nodes[i].label, label) == 0 &&
+            strcmp(nodes[i].name, name) == 0) {
+            id = nodes[i].id;
+            break;
+        }
+    }
+    cbm_store_free_nodes(nodes, count);
+    return id;
+}
+
 static void ei_cleanup(EILangProj *lp, cbm_store_t *store) {
     if (store) cbm_store_close(store);
     if (lp->srv) { cbm_mcp_server_free(lp->srv); lp->srv = NULL; }
@@ -554,6 +574,238 @@ TEST(ei_cpp_header_include_targets_header_file) {
     ASSERT_TRUE(saw_node_header);
     ASSERT_TRUE(saw_system_header);
 
+    ei_cleanup(&lp, store);
+    PASS();
+}
+
+/* GSC runtime paths are resolved through project-configured overlay roots.
+ * CoD2 root precedes shared root, matching runtime symlink assembly. */
+TEST(ei_gsc_configured_runtime_overlay) {
+    static const EILangFile f[] = {
+        {".codebase-memory.json",
+         "{\n"
+         "  \"module_resolution\": {\n"
+         "    \"source_roots\": [\"gsc/cod2\", \"gsc/shared\"],\n"
+         "    \"aliases\": {\"JumpMod\": \"jumpmod\", \"jh\": \"jumpmod\"},\n"
+         "    \"extensions\": [\".gsc\"],\n"
+         "    \"case_insensitive\": true\n"
+         "  }\n"
+         "}\n"},
+        {"gsc/cod2/maps/mp/main.gsc",
+         "#include maps\\mp\\gametypes\\_script;\n"
+         "#include JumpMod\\_util;\n"
+         "#include jh\\_maptools;\n"
+         "#include JUMPMOD\\_CASEONLY;\n"
+         "#include JumpMod\\_with_ext.gsc;\n"
+         "#include JumpMod\\_override;\n"
+         "#include maps\\mp\\missing;\n"
+         "main() {}\n"},
+        {"gsc/cod2/maps/mp/gametypes/_script.gsc", "init() {}\n"},
+        {"gsc/shared/other/_script.gsc", "wrongleaf() {}\n"},
+        {"gsc/shared/other/_missing.gsc", "wrongmissing() {}\n"},
+        {"gsc/shared/jumpmod/_util.gsc", "util() {}\n"},
+        {"gsc/shared/jumpmod/_maptools.gsc", "maptools() {}\n"},
+        {"gsc/shared/jumpmod/_caseonly.gsc", "caseonly() {}\n"},
+        {"gsc/shared/jumpmod/_with_ext.gsc", "with_ext() {}\n"},
+        {"gsc/shared/jumpmod/_override.gsc", "shared_override() {}\n"},
+        {"gsc/cod2/jumpmod/_override.gsc", "cod2_override() {}\n"},
+    };
+
+    EILangProj lp;
+    cbm_store_t *store = ei_index_files(&lp, f, (int)(sizeof(f) / sizeof(f[0])));
+    ASSERT_NOT_NULL(store);
+
+    int64_t main_id =
+        ei_node_id_for_file_label(store, lp.project, "gsc/cod2/maps/mp/main.gsc", "File");
+    ASSERT_GT(main_id, 0);
+
+    cbm_edge_t *edges = NULL;
+    int edge_count = 0;
+    ASSERT_EQ(cbm_store_find_edges_by_source_type(store, main_id, "IMPORTS", &edges, &edge_count),
+              CBM_STORE_OK);
+    ASSERT_EQ(edge_count, 6);
+
+    bool direct = false, jumpmod = false, jh = false, mixed_case = false, explicit_ext = false;
+    bool cod2_override = false, wrong_leaf = false, wrong_missing = false, shared_override = false;
+    for (int i = 0; i < edge_count; i++) {
+        cbm_node_t *target = (cbm_node_t *)calloc(1, sizeof(cbm_node_t));
+        ASSERT_NOT_NULL(target);
+        ASSERT_EQ(cbm_store_find_node_by_id(store, edges[i].target_id, target), CBM_STORE_OK);
+        const char *path = target->file_path ? target->file_path : "";
+        direct |= strcmp(path, "gsc/cod2/maps/mp/gametypes/_script.gsc") == 0;
+        jumpmod |= strcmp(path, "gsc/shared/jumpmod/_util.gsc") == 0;
+        jh |= strcmp(path, "gsc/shared/jumpmod/_maptools.gsc") == 0;
+        mixed_case |= strcmp(path, "gsc/shared/jumpmod/_caseonly.gsc") == 0;
+        explicit_ext |= strcmp(path, "gsc/shared/jumpmod/_with_ext.gsc") == 0;
+        cod2_override |= strcmp(path, "gsc/cod2/jumpmod/_override.gsc") == 0;
+        wrong_leaf |= strcmp(path, "gsc/shared/other/_script.gsc") == 0;
+        wrong_missing |= strcmp(path, "gsc/shared/other/_missing.gsc") == 0;
+        shared_override |= strcmp(path, "gsc/shared/jumpmod/_override.gsc") == 0;
+        cbm_store_free_nodes(target, 1);
+    }
+    cbm_store_free_edges(edges, edge_count);
+
+    ASSERT_TRUE(direct);
+    ASSERT_TRUE(jumpmod);
+    ASSERT_TRUE(jh);
+    ASSERT_TRUE(mixed_case);
+    ASSERT_TRUE(explicit_ext);
+    ASSERT_TRUE(cod2_override);
+    ASSERT_FALSE(wrong_leaf);
+    ASSERT_FALSE(wrong_missing);
+    ASSERT_FALSE(shared_override);
+
+    ei_cleanup(&lp, store);
+    PASS();
+}
+
+TEST(ei_gsc_path_qualified_calls) {
+    static const EILangFile f[] = {
+        {".codebase-memory.json",
+         "{\n"
+         "  \"module_resolution\": {\n"
+         "    \"source_roots\": [\"gsc/cod2\", \"gsc/shared\"],\n"
+         "    \"aliases\": {\"JumpMod\": \"jumpmod\"},\n"
+         "    \"extensions\": [\".gsc\"],\n"
+         "    \"case_insensitive\": true\n"
+         "  }\n"
+         "}\n"},
+        {"gsc/cod2/maps/mp/main.gsc",
+         "#include JumpMod\\included;\n"
+         "#include JumpMod\\ambiguous_a;\n"
+         "#include JumpMod\\ambiguous_b;\n"
+         "local_pick() {}\n"
+         "callback() {}\n"
+         "run() {\n"
+         "  local_pick();\n"
+         "  JumpMod\\right::select();\n"
+         "  self JumpMod\\right::object_call();\n"
+         "  thread JumpMod\\right::threaded_call();\n"
+         "  self thread JumpMod\\right::object_threaded_call();\n"
+         "  included_only();\n"
+         "  unique_only();\n"
+         "  ambiguous();\n"
+         "  [[callback]]();\n"
+         "}\n"},
+        {"gsc/shared/jumpmod/right.gsc",
+         "select() {}\nobject_call() {}\nthreaded_call() {}\nobject_threaded_call() {}\n"},
+        {"gsc/shared/jumpmod/wrong.gsc", "select() {}\n"},
+        {"gsc/shared/jumpmod/included.gsc", "local_pick() {}\nincluded_only() {}\n"},
+        {"gsc/shared/jumpmod/unique.gsc", "unique_only() {}\n"},
+        {"gsc/shared/jumpmod/ambiguous_a.gsc", "ambiguous() {}\n"},
+        {"gsc/shared/jumpmod/ambiguous_b.gsc", "ambiguous() {}\n"},
+    };
+
+    EILangProj lp;
+    cbm_store_t *store = ei_index_files(&lp, f, (int)(sizeof(f) / sizeof(f[0])));
+    ASSERT_NOT_NULL(store);
+
+    int64_t run_id = ei_node_id_for_file_name_label(
+        store, lp.project, "gsc/cod2/maps/mp/main.gsc", "run", "Function");
+    ASSERT_GT(run_id, 0);
+
+    cbm_edge_t *edges = NULL;
+    int edge_count = 0;
+    ASSERT_EQ(cbm_store_find_edges_by_source_type(store, run_id, "CALLS", &edges, &edge_count),
+              CBM_STORE_OK);
+    ASSERT_EQ(edge_count, 7);
+
+    bool local = false, right = false, wrong = false, object = false, threaded = false;
+    bool object_threaded = false, included = false, unique = false, ambiguous = false;
+    bool indirect = false, object_meta = false, thread_meta = false;
+    for (int i = 0; i < edge_count; i++) {
+        cbm_node_t *target = (cbm_node_t *)calloc(1, sizeof(cbm_node_t));
+        ASSERT_NOT_NULL(target);
+        ASSERT_EQ(cbm_store_find_node_by_id(store, edges[i].target_id, target), CBM_STORE_OK);
+        const char *path = target->file_path ? target->file_path : "";
+        const char *name = target->name ? target->name : "";
+        const char *props = edges[i].properties_json ? edges[i].properties_json : "";
+        local |= strcmp(path, "gsc/cod2/maps/mp/main.gsc") == 0 &&
+                 strcmp(name, "local_pick") == 0;
+        right |= strcmp(path, "gsc/shared/jumpmod/right.gsc") == 0 &&
+                 strcmp(name, "select") == 0;
+        wrong |= strcmp(path, "gsc/shared/jumpmod/wrong.gsc") == 0;
+        object |= strcmp(name, "object_call") == 0;
+        threaded |= strcmp(name, "threaded_call") == 0;
+        object_threaded |= strcmp(name, "object_threaded_call") == 0;
+        included |= strcmp(path, "gsc/shared/jumpmod/included.gsc") == 0 &&
+                    strcmp(name, "included_only") == 0;
+        unique |= strcmp(path, "gsc/shared/jumpmod/unique.gsc") == 0 &&
+                  strcmp(name, "unique_only") == 0;
+        ambiguous |= strcmp(name, "ambiguous") == 0;
+        indirect |= strcmp(name, "callback") == 0;
+        if (strcmp(name, "object_call") == 0) {
+            object_meta = strstr(props, "\"receiver\":\"self\"") != NULL &&
+                          strstr(props, "\"module_path\":") != NULL;
+        }
+        if (strcmp(name, "threaded_call") == 0) {
+            thread_meta = strstr(props, "\"threaded\":true") != NULL;
+        }
+        cbm_store_free_nodes(target, 1);
+    }
+    cbm_store_free_edges(edges, edge_count);
+
+    ASSERT_TRUE(local);
+    ASSERT_TRUE(right);
+    ASSERT_FALSE(wrong);
+    ASSERT_TRUE(object);
+    ASSERT_TRUE(threaded);
+    ASSERT_TRUE(object_threaded);
+    ASSERT_TRUE(included);
+    ASSERT_TRUE(unique);
+    ASSERT_FALSE(ambiguous);
+    ASSERT_FALSE(indirect);
+    ASSERT_TRUE(object_meta);
+    ASSERT_TRUE(thread_meta);
+
+    ei_cleanup(&lp, store);
+    PASS();
+}
+
+TEST(ei_gsc_path_qualified_calls_parallel) {
+    enum { PAD_COUNT = 51, CORE_COUNT = 6, FILE_COUNT = PAD_COUNT + CORE_COUNT };
+    EILangFile files[FILE_COUNT];
+    char pad_names[PAD_COUNT][64];
+    char pad_sources[PAD_COUNT][64];
+
+    files[0] = (EILangFile){
+        ".codebase-memory.json",
+        "{\"module_resolution\":{\"source_roots\":[\"gsc/cod2\",\"gsc/shared\"],"
+        "\"aliases\":{\"JumpMod\":\"jumpmod\"},\"extensions\":[\".gsc\"],"
+        "\"case_insensitive\":true}}\n"};
+    files[1] = (EILangFile){
+        "gsc/cod2/maps/mp/main.gsc",
+        "callback() {}\nrun() { JumpMod\\right::select(); ambiguous(); [[callback]](); }\n"};
+    files[2] = (EILangFile){"gsc/shared/jumpmod/right.gsc", "select() {}\n"};
+    files[3] = (EILangFile){"gsc/shared/jumpmod/wrong.gsc", "select() {}\n"};
+    files[4] = (EILangFile){"gsc/shared/jumpmod/ambiguous_a.gsc", "ambiguous() {}\n"};
+    files[5] = (EILangFile){"gsc/shared/jumpmod/ambiguous_b.gsc", "ambiguous() {}\n"};
+    for (int i = 0; i < PAD_COUNT; i++) {
+        snprintf(pad_names[i], sizeof(pad_names[i]), "gsc/shared/pad/pad_%d.gsc", i);
+        snprintf(pad_sources[i], sizeof(pad_sources[i]), "pad_%d() {}\n", i);
+        files[CORE_COUNT + i] = (EILangFile){pad_names[i], pad_sources[i]};
+    }
+
+    EILangProj lp;
+    cbm_store_t *store = ei_index_files(&lp, files, FILE_COUNT);
+    ASSERT_NOT_NULL(store);
+    int64_t run_id = ei_node_id_for_file_name_label(
+        store, lp.project, "gsc/cod2/maps/mp/main.gsc", "run", "Function");
+    ASSERT_GT(run_id, 0);
+
+    cbm_edge_t *edges = NULL;
+    int edge_count = 0;
+    ASSERT_EQ(cbm_store_find_edges_by_source_type(store, run_id, "CALLS", &edges, &edge_count),
+              CBM_STORE_OK);
+    ASSERT_EQ(edge_count, 1);
+    cbm_node_t *target = (cbm_node_t *)calloc(1, sizeof(cbm_node_t));
+    ASSERT_NOT_NULL(target);
+    ASSERT_EQ(cbm_store_find_node_by_id(store, edges[0].target_id, target), CBM_STORE_OK);
+    ASSERT_STR_EQ(target->file_path, "gsc/shared/jumpmod/right.gsc");
+    ASSERT_STR_EQ(target->name, "select");
+
+    cbm_store_free_nodes(target, 1);
+    cbm_store_free_edges(edges, edge_count);
     ei_cleanup(&lp, store);
     PASS();
 }
@@ -1018,6 +1270,9 @@ SUITE(edge_imports) {
     RUN_TEST(ei_go_blank_import);
     RUN_TEST(ei_go_two_consumers_same_package);
     RUN_TEST(ei_cpp_header_include_targets_header_file);
+    RUN_TEST(ei_gsc_configured_runtime_overlay);
+    RUN_TEST(ei_gsc_path_qualified_calls);
+    RUN_TEST(ei_gsc_path_qualified_calls_parallel);
 
     /* ── RED REPRODUCTIONS — Rust (expected to FAIL until pipeline fixed) ── */
     RUN_TEST(ei_rust_mod_plus_use);

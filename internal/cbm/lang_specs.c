@@ -143,6 +143,7 @@ extern const TSLanguage *tree_sitter_ispc(void);
 extern const TSLanguage *tree_sitter_cairo(void);
 extern const TSLanguage *tree_sitter_move(void);
 extern const TSLanguage *tree_sitter_squirrel(void);
+extern const TSLanguage *tree_sitter_gsc(void);
 extern const TSLanguage *tree_sitter_func(void);
 extern const TSLanguage *tree_sitter_regex(void);
 extern const TSLanguage *tree_sitter_jsdoc(void);
@@ -1497,6 +1498,12 @@ static const char *squirrel_var_types[] = {"local_declaration", NULL};
 static const char *squirrel_assign_types[] = {"assignment_expression", NULL};
 static const char *squirrel_import_types[] = {"extends", NULL};
 static const char *squirrel_module_types[] = {"source_file", NULL};
+static const char *gsc_func_types[] = {"function_definition", NULL};
+static const char *gsc_call_types[] = {"call_expression", NULL};
+static const char *gsc_import_types[] = {"preproc_include", NULL};
+static const char *gsc_branch_types[] = {"if_statement", "switch_statement", "while_statement",
+                                         "do_statement", "for_statement", NULL};
+static const char *gsc_module_types[] = {"source_file", NULL};
 static const char *func_func_types[] = {"function_definition", NULL};
 static const char *func_call_types[] = {"method_call", "function_application", NULL};
 static const char *func_import_types[] = {"include_directive", NULL};
@@ -2471,6 +2478,12 @@ static const CBMLangSpec lang_specs[CBM_LANG_COUNT] = {
                            squirrel_import_types, empty_types, squirrel_branch_types,
                            squirrel_var_types, squirrel_assign_types, empty_types, NULL,
                            empty_types, NULL, NULL, tree_sitter_squirrel, NULL},
+
+    // CBM_LANG_GSC
+    [CBM_LANG_GSC] = {CBM_LANG_GSC, gsc_func_types, empty_types, empty_types, gsc_module_types,
+                      gsc_call_types, gsc_import_types, empty_types, gsc_branch_types, empty_types,
+                      empty_types, empty_types, NULL, empty_types, NULL, NULL, tree_sitter_gsc,
+                      NULL},
 
     // CBM_LANG_FUNC
     [CBM_LANG_FUNC] = {CBM_LANG_FUNC, func_func_types, empty_types, empty_types, func_module_types,

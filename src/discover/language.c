@@ -389,6 +389,9 @@ static const ext_entry_t EXT_TABLE[] = {
     /* GN */
     {".gni", CBM_LANG_GN},
 
+    /* Call of Duty GSC */
+    {".gsc", CBM_LANG_GSC},
+
     /* Go Template */
     {".gotmpl", CBM_LANG_GOTEMPLATE},
     {".tpl", CBM_LANG_GOTEMPLATE}, /* Helm _helpers.tpl named-template definitions */
@@ -826,6 +829,7 @@ static const char *LANG_NAMES[CBM_LANG_COUNT] = {
     [CBM_LANG_CAIRO] = "Cairo",
     [CBM_LANG_MOVE] = "Move",
     [CBM_LANG_SQUIRREL] = "Squirrel",
+    [CBM_LANG_GSC] = "GSC",
     [CBM_LANG_FUNC] = "FunC",
     [CBM_LANG_REGEX] = "Regex",
     [CBM_LANG_JSDOC] = "JSDoc",
